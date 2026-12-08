@@ -126,6 +126,20 @@ FRONTEND_URL=http://localhost:3000
 NEXT_PUBLIC_API_URL=http://localhost:5000/api/v1
 ```
 
+### Production deployment
+
+**Backend (Render / Railway):**
+- **Build command:** `npm install && npx prisma generate && npm run build`
+- **Start command:** `npm run start:prod` (applies pending migrations, then runs `dist/index.js`)
+- **Health check path:** `/health`
+- **Environment:** `NODE_ENV=production`, a reachable `DATABASE_URL`, strong `JWT_SECRET` / `JWT_REFRESH_SECRET`, `GEMINI_API_KEY`, and `FRONTEND_URL=https://<frontend-domain>`
+
+**Frontend (Vercel):**
+- `NEXT_PUBLIC_API_URL=/api/v1`
+- `BACKEND_URL=https://<backend-domain>`
+
+Keeping the API same-origin through the Next.js `/api/v1` rewrite makes the auth cookies first-party, so the session survives page navigation. Do not leave `BACKEND_URL` pointing at `localhost` in production.
+
 ---
 
 ## 6. Demo Credentials

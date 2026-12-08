@@ -29,7 +29,7 @@ export interface IssuedSessionTokens {
 const BASE_COOKIE_OPTIONS: CookieOptions = {
   httpOnly: true,
   secure: env.isProduction,
-  sameSite: 'lax',
+  sameSite: env.isProduction ? 'none' : 'lax',
   path: '/',
 };
 

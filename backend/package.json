@@ -4,9 +4,11 @@
   "description": "CareerPilot AI - Express & TypeScript Backend API",
   "main": "dist/index.js",
   "scripts": {
+    "predev": "prisma migrate deploy",
     "dev": "nodemon --legacy-watch --watch src --ext ts,json --exec \"tsx src/index.ts\"",
     "build": "tsc",
-    "start": "node dist/index.js",
+    "start": "prisma migrate deploy && node dist/index.js",
+    "start:prod": "npm start",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
@@ -31,6 +33,7 @@
     "express": "^4.21.2",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
+    "prisma": "^5.22.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -45,7 +48,6 @@
     "eslint": "^9.39.5",
     "globals": "^15.15.0",
     "nodemon": "^3.1.9",
-    "prisma": "^5.22.0",
     "supertest": "^7.0.0",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3",

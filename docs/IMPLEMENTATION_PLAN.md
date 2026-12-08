@@ -141,9 +141,13 @@ gantt
 - **Render backend settings** (avoids the `npm run dev`/nodemon runtime and root `404` probes):
   - **Root directory:** `backend`
   - **Build command:** `npm install && npx prisma generate && npm run build`
-  - **Pre-deploy command:** `npx prisma migrate deploy`
-  - **Start command:** `npm start` (serves `dist/index.js`; do not use `npm run dev` in production)
+  - **Start command:** `npm run start:prod` (runs `prisma migrate deploy`, then serves `dist/index.js`; do not use `npm run dev` in production)
   - **Health check path:** `/health` (the API also answers `/` and `/api/v1/health` with `200`)
+  - **Required env vars:** `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `GEMINI_API_KEY`, `FRONTEND_URL=https://<vercel-domain>`
+- **Vercel frontend settings:**
+  - **Environment variables:** `NEXT_PUBLIC_API_URL=/api/v1` and `BACKEND_URL=https://<render-service>.onrender.com`
+  - The `/api/v1` rewrite keeps cookies first-party; a direct cross-origin API URL would break cookie auth and the `proxy.ts` route guard.
+- **Docker deployments:** the default `backend/Dockerfile` is now the production multi-stage image (`npm run start:prod`). Local Compose uses `backend/Dockerfile.dev`.
 - **Commit:** `chore(deploy): configure production deployment scripts and environment parameters`
 - **Done when:** the app runs end-to-end locally (or via a public URL) and a reviewer can log in and complete a gap analysis.
 
