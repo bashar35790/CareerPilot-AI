@@ -55,6 +55,7 @@ Every response uses the same envelope.
 | `404 Not Found` | Resource does not exist or does not belong to the user. |
 | `409 Conflict` | Unique constraint violation (e.g. email already registered). |
 | `500 Internal Server Error` | Unexpected fault; internal details redacted. |
+| `502 Bad Gateway` | AI returned output that could not be validated (`AI_RESPONSE_INVALID`). |
 | `503 Service Unavailable` | Upstream AI engine failure or quota exhaustion. |
 
 ---
@@ -260,7 +261,7 @@ Every response uses the same envelope.
           "rationale": "Incorporates exact job keywords and quantifies engineering impact."
         }
       ],
-      "modelVersion": "hybrid-v1:gemini-2.5-flash",
+      "modelVersion": "hybrid-v1:gemini-3.8-flash",
       "createdAt": "2026-10-17T21:30:00.000Z"
     },
     "meta": { "timestamp": "2026-10-17T21:30:00.000Z" }
@@ -272,7 +273,7 @@ Every response uses the same envelope.
   3. Call Gemini with the structured JSON schema.
   4. Validate the AI response with Zod and reconcile it with deterministic results.
   5. Persist `JobDescription`, `ResumeAnalysis`, and `AnalysisSkill` rows in one `prisma.$transaction`.
-- **Errors:** `400`, `404` (resume not found/not owned), `503` (AI error).
+- **Errors:** `400`, `404` (resume not found/not owned), `502` (invalid AI output), `503` (AI outage/quota).
 
 #### `GET /api/v1/analyses` (paginated), `GET /api/v1/analyses/:id`, `DELETE /api/v1/analyses/:id`
 - **Auth:** required; ownership enforced.

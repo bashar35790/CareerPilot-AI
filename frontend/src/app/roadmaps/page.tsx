@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Calendar,
@@ -12,7 +12,7 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react';
-import { api, getApiErrorMessage } from '@/lib/api';
+import { AI_REQUEST_TIMEOUT_MS, api, getApiErrorMessage } from '@/lib/api';
 import {
   ApiResponse,
   Roadmap,
@@ -94,6 +94,7 @@ export default function RoadmapsPage() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const generateLockRef = useRef(false);
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [isLoadingAnalyses, setIsLoadingAnalyses] = useState(false);
 
@@ -249,6 +250,7 @@ export default function RoadmapsPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (generateLockRef.current) return;
     setFieldErrors({});
 
     const validationResult = createRoadmapSchema.safeParse(formData);
@@ -264,11 +266,13 @@ export default function RoadmapsPage() {
       return;
     }
 
+    generateLockRef.current = true;
     setIsGenerating(true);
     try {
       const response = await api.post<ApiResponse<Roadmap>>(
         '/roadmaps',
         validationResult.data,
+        { timeout: AI_REQUEST_TIMEOUT_MS },
       );
       const created = response.data.data;
       if (created) {
@@ -279,6 +283,7 @@ export default function RoadmapsPage() {
     } catch (error) {
       toast.error(getApiErrorMessage(error, 'Failed to generate roadmap.'));
     } finally {
+      generateLockRef.current = false;
       setIsGenerating(false);
     }
   };

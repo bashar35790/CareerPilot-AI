@@ -199,6 +199,7 @@ Custom error classes extend a base `AppError`:
 - `NotFoundError` (`404`) - target entity does not exist or does not belong to the user.
 - `ConflictError` (`409`) - state conflict, e.g. duplicate email.
 - `AIServiceError` (`503`) - upstream Gemini failure or quota exhaustion.
+- `AIResponseError` (`502`) - Gemini returned output that failed validation.
 
 The `errorHandler` middleware also maps Prisma error codes (e.g. `P2002` unique constraint, `P2025` record not found, `P2003` foreign-key violation) and sanitizes responses so internal stack traces are not returned in production.
 
@@ -247,7 +248,7 @@ graph LR
     end
 
     subgraph Google ["Google Cloud Platform"]
-        Gemini[Gemini 2.5 / 3 API]
+        Gemini[Gemini 3 Flash API]
     end
 
     Client -->|HTTPS| NextFrontend

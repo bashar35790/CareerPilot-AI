@@ -1,4 +1,10 @@
-import { GoogleGenAI, Type, type GenerateContentConfig, type Schema } from '@google/genai';
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  Type,
+  type GenerateContentConfig,
+  type Schema,
+} from '@google/genai';
 import { env } from '../config/env';
 import {
   ResumeAnalysisResponse,
@@ -9,12 +15,38 @@ import {
 import { AIServiceError, AppError, AppErrorOptions } from './errors';
 import { logger } from './logger';
 
-export const PRIMARY_MODEL = 'gemini-2.5-flash';
-export const FALLBACK_MODEL = 'gemini-3-flash-preview';
+export const PRIMARY_MODEL = env.GEMINI_PRIMARY_MODEL;
+export const FALLBACK_MODEL = env.GEMINI_FALLBACK_MODEL;
 
-const DEFAULT_MAX_RETRIES = 3;
-const DEFAULT_BASE_DELAY_MS = 1000;
+const DEFAULT_MAX_RETRIES = env.GEMINI_MAX_RETRIES;
+const DEFAULT_BASE_DELAY_MS = env.GEMINI_RETRY_BASE_DELAY_MS;
+const DEFAULT_REQUEST_TIMEOUT_MS = env.GEMINI_REQUEST_TIMEOUT_MS;
+const DEFAULT_TOTAL_TIMEOUT_MS = env.GEMINI_TOTAL_TIMEOUT_MS;
 const REQUEST_TEMPERATURE = 0.2;
+const ANALYSIS_MAX_OUTPUT_TOKENS = 8192;
+const ROADMAP_MAX_OUTPUT_TOKENS = 16384;
+const MAX_RETRY_DELAY_MS = 10000;
+const MAX_ERROR_MESSAGE_LENGTH = 300;
+
+const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE_ERROR_CODES = new Set([
+  'ABORT_ERR',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+const RETRYABLE_MESSAGE_PATTERN =
+  /\b(408|425|429|500|502|503|504)\b|RESOURCE_EXHAUSTED|rate limit|quota exceeded|timed?\s*out|timeout|fetch failed|network error|socket hang up|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|UND_ERR/i;
+
+const OPERATION_LABELS: Record<string, string> = {
+  analysis: 'gap analysis',
+  roadmap: 'career roadmap',
+};
 
 export class AIResponseError extends AppError {
   constructor(message: string, options: AppErrorOptions = {}) {
@@ -22,12 +54,17 @@ export class AIResponseError extends AppError {
   }
 }
 
+export interface GeminiResponseLike {
+  text?: string;
+  candidates?: Array<{ finishReason?: string }>;
+}
+
 export interface GeminiModels {
   generateContent(params: {
     model: string;
     contents: string;
     config: GenerateContentConfig;
-  }): Promise<{ text?: string }>;
+  }): Promise<GeminiResponseLike>;
 }
 
 export interface GeminiClientLike {
@@ -46,6 +83,9 @@ export interface GenerateAnalysisOptions {
   client?: GeminiClientLike;
   maxRetries?: number;
   baseDelayMs?: number;
+  requestTimeoutMs?: number;
+  totalTimeoutMs?: number;
+  now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -70,6 +110,9 @@ export interface GenerateRoadmapOptions {
   client?: GeminiClientLike;
   maxRetries?: number;
   baseDelayMs?: number;
+  requestTimeoutMs?: number;
+  totalTimeoutMs?: number;
+  now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -81,6 +124,9 @@ interface StructuredGenerationParams<T> {
   parse: (text: string | undefined) => T;
   errorLabel: string;
   baseDelayMs: number;
+  requestTimeoutMs: number;
+  totalTimeoutMs: number;
+  now: () => number;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -252,6 +298,10 @@ export function getGeminiClient(): GeminiClientLike {
   }
   if (!geminiClient) {
     geminiClient = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
+    logger.info('Gemini client initialized', {
+      primaryModel: PRIMARY_MODEL,
+      fallbackModel: FALLBACK_MODEL,
+    });
   }
   return geminiClient;
 }
@@ -260,16 +310,156 @@ export function resetGeminiClient(): void {
   geminiClient = null;
 }
 
-export function isRateLimitError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) {
-    return false;
+interface ErrorShape {
+  status?: unknown;
+  httpStatus?: unknown;
+  code?: unknown;
+  name?: unknown;
+  message?: unknown;
+  headers?: unknown;
+  response?: { status?: unknown; headers?: unknown };
+  error?: { status?: unknown; code?: unknown; message?: unknown };
+}
+
+function asErrorShape(error: unknown): ErrorShape | null {
+  return typeof error === 'object' && error !== null ? (error as ErrorShape) : null;
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
   }
-  const candidate = error as { status?: unknown; code?: unknown; message?: unknown };
-  if (candidate.status === 429 || candidate.code === 429 || candidate.code === 'RESOURCE_EXHAUSTED') {
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function readHeader(headers: unknown, name: string): string | undefined {
+  if (typeof headers !== 'object' || headers === null) {
+    return undefined;
+  }
+
+  const headerContainer = headers as { get?: (key: string) => string | null };
+  if (typeof headerContainer.get === 'function') {
+    return headerContainer.get(name) ?? undefined;
+  }
+
+  const record = headers as Record<string, unknown>;
+  const matchingKey = Object.keys(record).find((key) => key.toLowerCase() === name.toLowerCase());
+  if (!matchingKey) {
+    return undefined;
+  }
+
+  const value = record[matchingKey];
+  if (Array.isArray(value)) {
+    return value.length > 0 ? String(value[0]) : undefined;
+  }
+  return typeof value === 'string' ? value : undefined;
+}
+
+function getErrorStatus(error: unknown): number | undefined {
+  const candidate = asErrorShape(error);
+  if (!candidate) {
+    return undefined;
+  }
+  return (
+    toFiniteNumber(candidate.status) ??
+    toFiniteNumber(candidate.httpStatus) ??
+    toFiniteNumber(candidate.response?.status) ??
+    toFiniteNumber(candidate.error?.code)
+  );
+}
+
+function getErrorCode(error: unknown): string {
+  const candidate = asErrorShape(error);
+  if (!candidate) {
+    return '';
+  }
+  const values = [candidate.code, candidate.error?.code, candidate.error?.status, candidate.status];
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim() !== '') {
+      return value.trim();
+    }
+  }
+  return '';
+}
+
+function getRetryAfterMs(error: unknown): number | undefined {
+  const candidate = asErrorShape(error);
+  if (!candidate) {
+    return undefined;
+  }
+
+  const raw =
+    readHeader(candidate.headers, 'retry-after') ??
+    readHeader(candidate.response?.headers, 'retry-after');
+  if (!raw) {
+    return undefined;
+  }
+
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) {
+    return Math.max(0, seconds * 1000);
+  }
+
+  const timestamp = Date.parse(raw);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+
+  return undefined;
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  const candidate = asErrorShape(error);
+  return typeof candidate?.message === 'string' ? candidate.message : String(error);
+}
+
+function truncateMessage(message: string): string {
+  return message.length > MAX_ERROR_MESSAGE_LENGTH
+    ? `${message.slice(0, MAX_ERROR_MESSAGE_LENGTH)}...`
+    : message;
+}
+
+export function isRateLimitError(error: unknown): boolean {
+  if (getErrorStatus(error) === 429 || getErrorCode(error).toUpperCase() === 'RESOURCE_EXHAUSTED') {
     return true;
   }
-  const message = typeof candidate.message === 'string' ? candidate.message : '';
-  return /\b429\b|RESOURCE_EXHAUSTED|rate limit|quota exceeded/i.test(message);
+  return /\b429\b|RESOURCE_EXHAUSTED|rate limit|quota exceeded/i.test(getErrorMessage(error));
+}
+
+export function isRetryableError(error: unknown): boolean {
+  if (error instanceof AIResponseError) {
+    return true;
+  }
+
+  const status = getErrorStatus(error);
+  if (status !== undefined) {
+    return RETRYABLE_STATUS_CODES.has(status) || status >= 500;
+  }
+
+  const code = getErrorCode(error).toUpperCase();
+  if (RETRYABLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+
+  if (isRateLimitError(error)) {
+    return true;
+  }
+
+  const name = asErrorShape(error)?.name;
+  if (typeof name === 'string' && /^(AbortError|TimeoutError)$/i.test(name)) {
+    return true;
+  }
+
+  return RETRYABLE_MESSAGE_PATTERN.test(getErrorMessage(error));
 }
 
 export function stripCodeFences(text: string): string {
@@ -337,12 +527,23 @@ export function buildRoadmapPrompt(input: RoadmapGenerationRequest): string {
   ].join('\n');
 }
 
-function buildRequestConfig(): GenerateContentConfig {
+function buildRequestConfig(
+  systemInstruction: string,
+  responseSchema: Schema,
+  maxOutputTokens: number,
+  requestTimeoutMs: number
+): GenerateContentConfig {
   return {
-    systemInstruction: SYSTEM_INSTRUCTION,
+    systemInstruction,
     responseMimeType: 'application/json',
-    responseSchema: GEMINI_ANALYSIS_RESPONSE_SCHEMA,
+    responseSchema,
     temperature: REQUEST_TEMPERATURE,
+    maxOutputTokens,
+    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    httpOptions: {
+      timeout: requestTimeoutMs,
+      retryOptions: { attempts: 1 },
+    },
   };
 }
 
@@ -401,59 +602,143 @@ function parseRoadmapResponse(text: string | undefined): RoadmapGenerationRespon
   return parsed.data;
 }
 
+function assertResponseComplete(response: GeminiResponseLike): void {
+  const finishReason = response.candidates?.[0]?.finishReason;
+  if (typeof finishReason === 'string' && finishReason.toUpperCase() === 'MAX_TOKENS') {
+    throw new AIResponseError('Gemini response was truncated before completion');
+  }
+}
+
+function computeRetryDelay(baseDelayMs: number, attempt: number): number {
+  const exponential = baseDelayMs * 2 ** attempt;
+  const jitterCeiling = Math.min(250, Math.floor(exponential * 0.25) + 1);
+  const jitter = Math.floor(Math.random() * jitterCeiling);
+  return Math.min(MAX_RETRY_DELAY_MS, exponential + jitter);
+}
+
+function logAttemptFailure(
+  operation: string,
+  model: string,
+  attempt: number,
+  error: unknown
+): void {
+  logger.error('Gemini request attempt failed', {
+    operation,
+    model,
+    attempt,
+    status: getErrorStatus(error),
+    code: getErrorCode(error) || undefined,
+    retryable: isRetryableError(error),
+    message: truncateMessage(getErrorMessage(error)),
+  });
+}
+
 async function runStructuredGeneration<T>(params: StructuredGenerationParams<T>): Promise<T> {
   let lastError: unknown;
+  let deadlineExceeded = false;
+  const deadline = params.now() + params.totalTimeoutMs;
+  const deadlineController = new AbortController();
+  const deadlineTimer = setTimeout(() => deadlineController.abort(), params.totalTimeoutMs);
 
-  for (const model of params.models) {
-    for (let attempt = 0; attempt < model.maxAttempts; attempt += 1) {
-      try {
-        const response = await params.client.models.generateContent({
-          model: model.name,
-          contents: params.contents,
-          config: params.config,
-        });
-        return params.parse(response.text);
-      } catch (error) {
-        lastError = error;
-
-        if (error instanceof AIServiceError) {
-          throw error;
+  try {
+    outer: for (const model of params.models) {
+      for (let attempt = 0; attempt < model.maxAttempts; attempt += 1) {
+        const remaining = deadline - params.now();
+        if (remaining <= 0 || deadlineController.signal.aborted) {
+          deadlineExceeded = true;
+          break outer;
         }
 
-        const retryable = isRateLimitError(error) || error instanceof AIResponseError;
-        if (!retryable) {
-          break;
-        }
-
-        if (attempt < model.maxAttempts - 1) {
-          const delay = params.baseDelayMs * 2 ** attempt;
-          logger.warn(`Retrying Gemini ${params.errorLabel} request`, {
+        try {
+          const response = await params.client.models.generateContent({
             model: model.name,
-            attempt: attempt + 1,
-            delayMs: delay,
+            contents: params.contents,
+            config: {
+              ...params.config,
+              abortSignal: deadlineController.signal,
+              httpOptions: {
+                ...params.config.httpOptions,
+                timeout: Math.max(1, Math.min(params.requestTimeoutMs, remaining)),
+              },
+            },
           });
-          await params.sleep(delay);
+          assertResponseComplete(response);
+          return params.parse(response.text);
+        } catch (error) {
+          lastError = error;
+
+          if (error instanceof AIServiceError) {
+            throw error;
+          }
+
+          logAttemptFailure(params.errorLabel, model.name, attempt + 1, error);
+
+          if (!isRetryableError(error)) {
+            break;
+          }
+
+          if (attempt < model.maxAttempts - 1) {
+            const remainingAfterFailure = deadline - params.now();
+            if (remainingAfterFailure <= 0 || deadlineController.signal.aborted) {
+              deadlineExceeded = true;
+              break outer;
+            }
+
+            const retryAfterMs = getRetryAfterMs(error);
+            const delay = Math.min(
+              retryAfterMs ?? computeRetryDelay(params.baseDelayMs, attempt),
+              MAX_RETRY_DELAY_MS,
+              remainingAfterFailure
+            );
+
+            if (delay > 0) {
+              logger.warn(`Retrying Gemini ${params.errorLabel} request`, {
+                model: model.name,
+                attempt: attempt + 1,
+                delayMs: delay,
+                status: getErrorStatus(error),
+              });
+              await params.sleep(delay);
+            }
+          }
         }
       }
-    }
 
-    logger.warn('Rotating Gemini model after failure', {
-      failedModel: model.name,
-      operation: params.errorLabel,
-    });
+      logger.warn('Rotating Gemini model after failure', {
+        failedModel: model.name,
+        operation: params.errorLabel,
+        status: getErrorStatus(lastError),
+        code: getErrorCode(lastError) || undefined,
+      });
+    }
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 
-  if (lastError instanceof AppError) {
+  if (lastError instanceof AIResponseError) {
     throw lastError;
   }
 
-  throw new AIServiceError(`Gemini ${params.errorLabel} failed after retries`, { cause: lastError });
+  const operation = OPERATION_LABELS[params.errorLabel] ?? params.errorLabel;
+  logger.error('Gemini operation exhausted all attempts', {
+    operation: params.errorLabel,
+    deadlineExceeded,
+    status: getErrorStatus(lastError),
+    code: getErrorCode(lastError) || undefined,
+    message: lastError ? truncateMessage(getErrorMessage(lastError)) : 'no attempts executed',
+  });
+
+  throw new AIServiceError(
+    `The AI service could not complete the ${operation}. Please try again.`,
+    { cause: lastError }
+  );
 }
 
 function buildModelPlan(maxRetries: number): Array<{ name: string; maxAttempts: number }> {
+  const retries = Math.max(0, maxRetries);
   return [
-    { name: PRIMARY_MODEL, maxAttempts: 1 },
-    { name: FALLBACK_MODEL, maxAttempts: maxRetries + 1 },
+    { name: PRIMARY_MODEL, maxAttempts: Math.min(2, retries + 1) },
+    { name: FALLBACK_MODEL, maxAttempts: retries + 1 },
   ];
 }
 
@@ -462,15 +747,24 @@ export async function generateResumeAnalysis(
   options: GenerateAnalysisOptions = {}
 ): Promise<ResumeAnalysisResponse> {
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   return runStructuredGeneration({
     client: options.client ?? getGeminiClient(),
     contents: buildAnalysisPrompt(input),
-    config: buildRequestConfig(),
+    config: buildRequestConfig(
+      SYSTEM_INSTRUCTION,
+      GEMINI_ANALYSIS_RESPONSE_SCHEMA,
+      ANALYSIS_MAX_OUTPUT_TOKENS,
+      requestTimeoutMs
+    ),
     models: buildModelPlan(maxRetries),
     parse: parseAnalysisResponse,
     errorLabel: 'analysis',
     baseDelayMs: options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS,
+    requestTimeoutMs,
+    totalTimeoutMs: options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS,
+    now: options.now ?? Date.now,
     sleep: options.sleep ?? defaultSleep,
   });
 }
@@ -480,20 +774,24 @@ export async function generateCareerRoadmap(
   options: GenerateRoadmapOptions = {}
 ): Promise<RoadmapGenerationResponse> {
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   return runStructuredGeneration({
     client: options.client ?? getGeminiClient(),
     contents: buildRoadmapPrompt(input),
-    config: {
-      systemInstruction: ROADMAP_SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',
-      responseSchema: GEMINI_ROADMAP_RESPONSE_SCHEMA,
-      temperature: REQUEST_TEMPERATURE,
-    },
+    config: buildRequestConfig(
+      ROADMAP_SYSTEM_INSTRUCTION,
+      GEMINI_ROADMAP_RESPONSE_SCHEMA,
+      ROADMAP_MAX_OUTPUT_TOKENS,
+      requestTimeoutMs
+    ),
     models: buildModelPlan(maxRetries),
     parse: parseRoadmapResponse,
     errorLabel: 'roadmap',
     baseDelayMs: options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS,
+    requestTimeoutMs,
+    totalTimeoutMs: options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS,
+    now: options.now ?? Date.now,
     sleep: options.sleep ?? defaultSleep,
   });
 }

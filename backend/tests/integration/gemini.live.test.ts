@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { generateResumeAnalysis } from '../../src/lib/gemini';
-import { resumeAnalysisResponseSchema } from '../../src/schemas/ai-response.schema';
+import { generateCareerRoadmap, generateResumeAnalysis } from '../../src/lib/gemini';
+import {
+  resumeAnalysisResponseSchema,
+  roadmapGenerationResponseSchema,
+} from '../../src/schemas/ai-response.schema';
 
 const apiKey = process.env.GEMINI_API_KEY ?? '';
 const hasLiveKey = apiKey.length > 0 && !apiKey.startsWith('your_');
@@ -23,6 +26,39 @@ describe.skipIf(!hasLiveKey)('Gemini live integration', () => {
       expect(result.overallScore).toBeGreaterThanOrEqual(0);
       expect(result.overallScore).toBeLessThanOrEqual(100);
     },
-    60000
+    120000
+  );
+
+  it(
+    'returns a schema-valid phased roadmap for real skill gaps',
+    async () => {
+      const result = await generateCareerRoadmap({
+        targetRole: 'Junior Full-Stack Developer',
+        timeframe: '3 Months',
+        experienceLevel: 'JUNIOR',
+        jobTitle: 'Junior Full-Stack Developer',
+        summary: 'Strong React and TypeScript fundamentals with gaps in backend data modeling.',
+        missingRequiredSkills: [
+          {
+            name: 'PostgreSQL',
+            category: 'DATABASE',
+            relevance: 'HIGH',
+            contextualNote: 'Required for relational data modeling and queries.',
+          },
+        ],
+        missingPreferredSkills: [
+          {
+            name: 'Docker',
+            category: 'DEVOPS',
+            relevance: 'MEDIUM',
+          },
+        ],
+      });
+
+      expect(roadmapGenerationResponseSchema.safeParse(result).success).toBe(true);
+      expect(result.phases.length).toBeGreaterThan(0);
+      expect(result.phases[0].tasks.length).toBeGreaterThan(0);
+    },
+    120000
   );
 });

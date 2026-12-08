@@ -13,6 +13,19 @@ const nextConfig: NextConfig = {
   watchOptions: {
     pollIntervalMs: 1000,
   },
+  async rewrites() {
+    const backendUrl = (process.env.BACKEND_URL || "http://localhost:5000").replace(
+      /\/$/,
+      ""
+    );
+
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${backendUrl}/api/v1/:path*`,
+      },
+    ];
+  },
 };
 
 export default nextConfig;

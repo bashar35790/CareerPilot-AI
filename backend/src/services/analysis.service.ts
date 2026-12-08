@@ -1,12 +1,13 @@
 import { MatchType, Prisma, SkillRelevance } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { NotFoundError } from '../lib/errors';
-import { generateResumeAnalysis } from '../lib/gemini';
+import { PRIMARY_MODEL, generateResumeAnalysis } from '../lib/gemini';
+import { runSingleFlight, stableHash } from '../lib/singleFlight';
 import type { CreateAnalysisInput, ListAnalysesQuery } from '../schemas/analysis.schema';
 import { runDeterministicMatching } from './matching.deterministic';
 import { reconcileAnalysis, type ReconciledSkill } from './matching.reconciliation';
 
-export const ANALYSIS_MODEL_VERSION = 'hybrid-v1:gemini-2.5-flash';
+export const ANALYSIS_MODEL_VERSION = `hybrid-v1:${PRIMARY_MODEL}`;
 
 const DEFAULT_PAGE_SIZE = 10;
 
@@ -184,7 +185,12 @@ export async function getAnalysisDetail(userId: string, analysisId: string) {
   return serializeAnalysis(record);
 }
 
-export async function createAnalysis(userId: string, input: CreateAnalysisInput) {
+export function createAnalysis(userId: string, input: CreateAnalysisInput) {
+  const key = `analysis:${userId}:${stableHash(input)}`;
+  return runSingleFlight(key, () => createAnalysisInternal(userId, input));
+}
+
+async function createAnalysisInternal(userId: string, input: CreateAnalysisInput) {
   const resume = await resolveResume(userId, input);
 
   const deterministic = await runDeterministicMatching(resume.content, input.jobDescriptionText);

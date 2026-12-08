@@ -4,6 +4,7 @@ import app from '../../src/index';
 import { deleteUsers, disconnectDatabase } from '../helpers/db';
 
 vi.mock('../../src/lib/gemini', () => ({
+  PRIMARY_MODEL: 'gemini-3.8-flash',
   generateResumeAnalysis: vi.fn(async () => ({
     overallScore: 80,
     skillScore: 78,

@@ -225,7 +225,7 @@ An executed gap analysis comparing a resume to a job description.
 | `experienceScore` | `SMALLINT` | `@map("experience_score")` | 0-100. |
 | `summary` | `TEXT` | | AI-generated synthesis. |
 | `recommendations` | `JSONB` | | Structured array of recommendations and bullet rewrites. |
-| `modelVersion` | `VARCHAR(50)` | `@map("model_version")` | e.g. `hybrid-v1:gemini-2.5-flash`. |
+| `modelVersion` | `VARCHAR(50)` | `@map("model_version")` | e.g. `hybrid-v1:gemini-3.8-flash`. |
 | `createdAt` / `updatedAt` | `TIMESTAMPTZ` | | |
 
 Indexes: `idx_resume_analyses_user_id`, `idx_resume_analyses_resume_id`, `idx_resume_analyses_job_description_id`, `idx_resume_analyses_user_created_at` on `(user_id, created_at)`.

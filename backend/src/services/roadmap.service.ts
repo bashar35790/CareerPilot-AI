@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { NotFoundError } from '../lib/errors';
-import { generateCareerRoadmap } from '../lib/gemini';
+import { PRIMARY_MODEL, generateCareerRoadmap } from '../lib/gemini';
+import { runSingleFlight, stableHash } from '../lib/singleFlight';
 import type { RoadmapPhase, SkillCategoryValue, SkillRelevanceValue } from '../schemas/ai-response.schema';
 import type {
   CreateRoadmapInput,
@@ -11,7 +12,7 @@ import type {
 
 const DEFAULT_PAGE_SIZE = 10;
 
-export const ROADMAP_MODEL_VERSION = 'roadmap-v1:gemini-2.5-flash';
+export const ROADMAP_MODEL_VERSION = `roadmap-v1:${PRIMARY_MODEL}`;
 
 export const TIMEFRAME_LABELS: Record<RoadmapTimeframe, string> = {
   '3_MONTHS': '3 Months',
@@ -185,7 +186,12 @@ async function loadGenerationContext(
   };
 }
 
-export async function generateRoadmap(userId: string, input: CreateRoadmapInput) {
+export function generateRoadmap(userId: string, input: CreateRoadmapInput) {
+  const key = `roadmap:${userId}:${stableHash(input)}`;
+  return runSingleFlight(key, () => generateRoadmapInternal(userId, input));
+}
+
+async function generateRoadmapInternal(userId: string, input: CreateRoadmapInput) {
   const context = await loadGenerationContext(userId, input.analysisId);
   const timeframeLabel = TIMEFRAME_LABELS[input.timeframe];
 

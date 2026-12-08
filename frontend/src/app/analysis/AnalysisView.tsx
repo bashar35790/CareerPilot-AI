@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -19,7 +19,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { api, getApiErrorMessage } from '@/lib/api';
+import { AI_REQUEST_TIMEOUT_MS, api, getApiErrorMessage } from '@/lib/api';
 import {
   AnalysesListResponse,
   AnalysisDetail,
@@ -359,6 +359,7 @@ export default function AnalysisView() {
   });
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
 
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [page, setPage] = useState(1);
@@ -523,6 +524,7 @@ export default function AnalysisView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     setFieldErrors({});
 
     const candidate: CreateAnalysisFormData = {
@@ -547,12 +549,14 @@ export default function AnalysisView() {
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
       const payload: CreateAnalysisPayload = { ...validation.data };
       const response = await api.post<ApiResponse<AnalysisDetail>>(
         '/analyses',
         payload,
+        { timeout: AI_REQUEST_TIMEOUT_MS },
       );
       const created = response.data.data;
       if (created) {
@@ -563,6 +567,7 @@ export default function AnalysisView() {
     } catch (error) {
       toast.error(getApiErrorMessage(error, 'Failed to run the analysis.'));
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };

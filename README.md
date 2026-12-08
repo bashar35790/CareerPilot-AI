@@ -4,7 +4,7 @@ An AI-powered career development and job-alignment platform.
 Score your resume against real job postings, uncover missing skills, get actionable
 bullet-point rewrites, and generate a phased learning roadmap that closes the gaps.
 
-**Stack:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Express, PostgreSQL, Prisma ORM, Google Gemini (`gemini-2.5-flash`)
+**Stack:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Express, PostgreSQL, Prisma ORM, Google Gemini (`gemini-3.8-flash`)
 
 ---
 
@@ -29,7 +29,7 @@ The flagship feature is the **Resume-Job Matching & Skill Gap Engine**. See [doc
 | Backend | Node.js, Express 4, TypeScript, Zod |
 | Database & ORM | PostgreSQL 16, Prisma ORM |
 | Auth | HttpOnly / SameSite cookies, JWT access tokens + refresh-token rotation (bcrypt, SHA-256 token hashing) |
-| AI | Google Gemini `gemini-2.5-flash` (fallback `gemini-3-flash-preview`), enforced JSON schema |
+| AI | Google Gemini `gemini-3.8-flash` (fallback `gemini-3.5-flash-lite`), enforced JSON schema, timeouts and single-layer retries |
 | Testing | Vitest, Supertest, isolated PostgreSQL test schema |
 | Container | Docker / Docker Compose |
 
@@ -110,6 +110,12 @@ JWT_REFRESH_EXPIRES_IN=7d
 
 # Google Gemini
 GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_PRIMARY_MODEL=gemini-3.8-flash
+GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite
+GEMINI_REQUEST_TIMEOUT_MS=20000
+GEMINI_TOTAL_TIMEOUT_MS=90000
+GEMINI_MAX_RETRIES=2
+GEMINI_RETRY_BASE_DELAY_MS=1000
 
 # CORS origin
 FRONTEND_URL=http://localhost:3000

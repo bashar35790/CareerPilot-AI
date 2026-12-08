@@ -117,6 +117,10 @@ describe('generateCareerRoadmap', () => {
     expect(params.config.responseSchema).toBeTruthy();
     expect(params.config.temperature).toBe(0.2);
     expect(params.config.systemInstruction).toContain('career coach');
+    expect(params.config.maxOutputTokens).toBe(16384);
+    expect(params.config.thinkingConfig).toMatchObject({ thinkingLevel: 'LOW' });
+    expect(params.config.httpOptions?.timeout).toBeGreaterThan(0);
+    expect(params.config.httpOptions?.retryOptions?.attempts).toBe(1);
   });
 
   it('rotates to the fallback model when the primary is rate limited', async () => {
@@ -124,16 +128,19 @@ describe('generateCareerRoadmap', () => {
     const generateContent = vi
       .fn()
       .mockRejectedValueOnce(rateLimit)
+      .mockRejectedValueOnce(rateLimit)
       .mockResolvedValueOnce({ text: JSON.stringify(validPayload) });
 
     const result = await generateCareerRoadmap(request, {
       client: clientWith(generateContent),
+      maxRetries: 1,
       ...fastOptions,
     });
 
     expect(result.phases).toHaveLength(2);
     expect(generateContent.mock.calls[0][0].model).toBe(PRIMARY_MODEL);
-    expect(generateContent.mock.calls[1][0].model).toBe(FALLBACK_MODEL);
+    expect(generateContent.mock.calls[1][0].model).toBe(PRIMARY_MODEL);
+    expect(generateContent.mock.calls[2][0].model).toBe(FALLBACK_MODEL);
   });
 
   it('rejects responses that violate the roadmap contract', async () => {
@@ -147,7 +154,7 @@ describe('generateCareerRoadmap', () => {
       })
     ).rejects.toMatchObject({ code: 'AI_RESPONSE_INVALID' });
 
-    expect(generateContent).toHaveBeenCalledTimes(3);
+    expect(generateContent).toHaveBeenCalledTimes(4);
   });
 
   it('rejects malformed JSON with an AI response error', async () => {

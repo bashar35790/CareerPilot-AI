@@ -6,6 +6,7 @@ import { deleteUsers, disconnectDatabase } from '../helpers/db';
 import { TEST_PASSWORD, TestUser, registerTestUser } from '../helpers/session';
 
 vi.mock('../../src/lib/gemini', () => ({
+  PRIMARY_MODEL: 'gemini-3.8-flash',
   generateResumeAnalysis: vi.fn(async () => ({
     overallScore: 82,
     skillScore: 80,

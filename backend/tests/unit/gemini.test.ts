@@ -5,6 +5,7 @@ import {
   buildAnalysisPrompt,
   generateResumeAnalysis,
   isRateLimitError,
+  isRetryableError,
   stripCodeFences,
   type GeminiClientLike,
 } from '../../src/lib/gemini';
@@ -86,6 +87,24 @@ describe('isRateLimitError', () => {
   });
 });
 
+describe('isRetryableError', () => {
+  it('retries transient upstream failures', () => {
+    expect(isRetryableError(Object.assign(new Error('unavailable'), { status: 503 }))).toBe(true);
+    expect(isRetryableError(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }))).toBe(
+      true
+    );
+    expect(isRetryableError(Object.assign(new Error('aborted'), { name: 'AbortError' }))).toBe(
+      true
+    );
+  });
+
+  it('does not retry permanent client failures', () => {
+    expect(isRetryableError(Object.assign(new Error('bad request'), { status: 400 }))).toBe(false);
+    expect(isRetryableError(Object.assign(new Error('forbidden'), { status: 403 }))).toBe(false);
+    expect(isRetryableError(Object.assign(new Error('not found'), { status: 404 }))).toBe(false);
+  });
+});
+
 describe('buildAnalysisPrompt', () => {
   it('wraps untrusted inputs in XML delimiters', () => {
     const prompt = buildAnalysisPrompt(request);
@@ -134,13 +153,17 @@ describe('generateResumeAnalysis', () => {
     expect(params.config.responseSchema).toBeTruthy();
     expect(params.config.temperature).toBe(0.2);
     expect(params.config.systemInstruction).toContain('principal technical recruiter');
+    expect(params.config.maxOutputTokens).toBe(8192);
+    expect(params.config.thinkingConfig).toMatchObject({ thinkingLevel: 'LOW' });
+    expect(params.config.httpOptions?.timeout).toBeGreaterThan(0);
+    expect(params.config.httpOptions?.retryOptions?.attempts).toBe(1);
   });
 
-  it('rotates to the fallback model when the primary is rate limited', async () => {
-    const rateLimit = Object.assign(new Error('RESOURCE_EXHAUSTED'), { status: 429 });
+  it('retries transient 5xx failures on the same model', async () => {
+    const unavailable = Object.assign(new Error('Service Unavailable'), { status: 503 });
     const generateContent = vi
       .fn()
-      .mockRejectedValueOnce(rateLimit)
+      .mockRejectedValueOnce(unavailable)
       .mockResolvedValueOnce({ text: JSON.stringify(validPayload) });
 
     const result = await generateResumeAnalysis(request, {
@@ -149,8 +172,67 @@ describe('generateResumeAnalysis', () => {
     });
 
     expect(result.overallScore).toBe(82);
+    expect(generateContent).toHaveBeenCalledTimes(2);
     expect(generateContent.mock.calls[0][0].model).toBe(PRIMARY_MODEL);
-    expect(generateContent.mock.calls[1][0].model).toBe(FALLBACK_MODEL);
+    expect(generateContent.mock.calls[1][0].model).toBe(PRIMARY_MODEL);
+  });
+
+  it('respects Retry-After before retrying a rate limit', async () => {
+    const rateLimit = Object.assign(new Error('RESOURCE_EXHAUSTED'), {
+      status: 429,
+      headers: { 'retry-after': '2' },
+    });
+    const sleep = vi.fn(async () => {});
+    const generateContent = vi
+      .fn()
+      .mockRejectedValueOnce(rateLimit)
+      .mockResolvedValueOnce({ text: JSON.stringify(validPayload) });
+
+    await generateResumeAnalysis(request, {
+      client: clientWith(generateContent),
+      baseDelayMs: 0,
+      sleep,
+    });
+
+    expect(sleep).toHaveBeenCalledWith(2000);
+  });
+
+  it('rotates to the fallback model when the primary is rate limited', async () => {
+    const rateLimit = Object.assign(new Error('RESOURCE_EXHAUSTED'), { status: 429 });
+    const generateContent = vi
+      .fn()
+      .mockRejectedValueOnce(rateLimit)
+      .mockRejectedValueOnce(rateLimit)
+      .mockResolvedValueOnce({ text: JSON.stringify(validPayload) });
+
+    const result = await generateResumeAnalysis(request, {
+      client: clientWith(generateContent),
+      maxRetries: 1,
+      ...fastOptions,
+    });
+
+    expect(result.overallScore).toBe(82);
+    expect(generateContent.mock.calls[0][0].model).toBe(PRIMARY_MODEL);
+    expect(generateContent.mock.calls[1][0].model).toBe(PRIMARY_MODEL);
+    expect(generateContent.mock.calls[2][0].model).toBe(FALLBACK_MODEL);
+  });
+
+  it('does not retry a non-retryable model error before rotating', async () => {
+    const notFound = Object.assign(new Error('model not found'), { status: 404 });
+    const generateContent = vi.fn().mockRejectedValue(notFound);
+
+    await expect(
+      generateResumeAnalysis(request, {
+        client: clientWith(generateContent),
+        maxRetries: 1,
+        ...fastOptions,
+      })
+    ).rejects.toMatchObject({
+      code: 'AI_SERVICE_UNAVAILABLE',
+      message: expect.stringContaining('gap analysis'),
+    });
+
+    expect(generateContent).toHaveBeenCalledTimes(2);
   });
 
   it('rejects responses that violate the schema contract', async () => {
@@ -164,8 +246,8 @@ describe('generateResumeAnalysis', () => {
       })
     ).rejects.toMatchObject({ code: 'AI_RESPONSE_INVALID' });
 
-    // primary (1 attempt) + fallback (maxRetries + 1 attempts)
-    expect(generateContent).toHaveBeenCalledTimes(3);
+    // primary (2 attempts) + fallback (maxRetries + 1 attempts)
+    expect(generateContent).toHaveBeenCalledTimes(4);
   });
 
   it('rejects malformed JSON with an AI response error', async () => {

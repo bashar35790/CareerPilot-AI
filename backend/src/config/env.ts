@@ -12,6 +12,12 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().min(16, 'JWT_REFRESH_SECRET must be at least 16 characters'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
   GEMINI_API_KEY: z.string().default(''),
+  GEMINI_PRIMARY_MODEL: z.string().trim().min(1).default('gemini-3.8-flash'),
+  GEMINI_FALLBACK_MODEL: z.string().trim().min(1).default('gemini-3.5-flash-lite'),
+  GEMINI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(20000),
+  GEMINI_TOTAL_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(90000),
+  GEMINI_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  GEMINI_RETRY_BASE_DELAY_MS: z.coerce.number().int().min(0).max(10000).default(1000),
   FRONTEND_URL: z.string().url().default('http://localhost:3000'),
 });
 

@@ -1,7 +1,7 @@
 # AI Feature: Resume-Job Matching & Skill Gap Analysis
 
 **Provider:** Google Gemini API (`@google/genai`)
-**Models:** `gemini-2.5-flash` (primary) with fallback to `gemini-3-flash-preview`
+**Models:** `gemini-3.8-flash` (primary) with fallback to `gemini-3.5-flash-lite`
 **Pattern:** server-side hybrid (deterministic taxonomy + LLM semantic reasoning)
 
 ---
@@ -63,8 +63,9 @@ graph TD
 
 ### 2.2 Model selection
 
-- **Primary: `gemini-2.5-flash`** - strong semantic alignment, low latency, native `responseSchema` (structured JSON) support, and low cost.
-- **Fallback: `gemini-3-flash-preview`** - used automatically when the primary model hits rate limiting (`HTTP 429`) or transient failures.
+- **Primary: `gemini-3.8-flash`** - current stable Flash model with strong semantic alignment, native `responseSchema` (structured JSON) support, and configurable thinking level.
+- **Fallback: `gemini-3.5-flash-lite`** - stable, long-support, high-throughput model used automatically when the primary model is rate limited, unavailable, or returns repeated invalid output.
+- Both model IDs are configurable through `GEMINI_PRIMARY_MODEL` and `GEMINI_FALLBACK_MODEL` so future model rotations do not require code changes.
 
 ### 2.3 System instruction
 
@@ -158,12 +159,14 @@ An AI match score is a **heuristic alignment index**, not a guarantee of intervi
 
 | Scenario | Backend handling | Client experience |
 | :--- | :--- | :--- |
-| **Malformed / invalid JSON** | Zod validation fails, the request is retried with exponential backoff, then routed to the fallback model. If it still fails, a `503` is returned. | A clear "Analysis generation failed; please retry" message. |
-| **Gemini rate limit (`429`)** | Rotates to `gemini-3-flash-preview` with exponential backoff (base delay 1s, up to 3 retries). | Minor latency increase, no failed request. |
-| **Identical analysis request** | Not implemented in the MVP. Every request invokes the AI pipeline; there is no response cache or de-duplication. | N/A. |
-| **Total AI outage** | The service logs the upstream failure and returns `503`. It never returns fake analysis. | A service-unavailable state with a retry action. |
+| **Malformed / invalid / truncated JSON** | The response is validated with Zod; truncated (`MAX_TOKENS`), empty, or malformed output is retried with capped exponential backoff, then routed to the fallback model. If it still fails, `502 AI_RESPONSE_INVALID` is returned. | A clear retry message; no partial or fabricated analysis is saved. |
+| **Gemini rate limit (`429`)** | Retries with `Retry-After` support, then rotates to `gemini-3.5-flash-lite`. SDK-level retries are disabled so only one retry layer runs. | Minor latency increase, no duplicate pipeline execution. |
+| **Transient upstream failure (`408/425/5xx`, network, timeout)** | Retried with capped exponential backoff and jitter within the overall request deadline, then rotated to the fallback model. | A clear "AI service could not complete… please try again" message if all attempts fail. |
+| **Non-retryable upstream failure (`400/401/403/404/422`)** | No retries; rotates immediately to the fallback model and logs the upstream status/model. | Fast failure with a service-unavailable message. |
+| **Identical concurrent analysis/roadmap request** | A process-local single-flight guard shares one in-flight AI call and one persisted result for identical user input. Sequential re-runs still execute normally. | No duplicate records or duplicate Gemini charges from double-clicks. |
+| **Total AI outage** | The service logs model, attempt, upstream status, and returns `503 AI_SERVICE_UNAVAILABLE`. It never returns fake analysis. | A service-unavailable state with a retry action. |
 
-Retry behavior lives in `backend/src/lib/gemini.ts`. The primary model gets a single attempt; the fallback model gets the configured retries.
+Retry behavior lives in `backend/src/lib/gemini.ts`. Each model gets a bounded number of attempts (`GEMINI_MAX_RETRIES`), with a per-attempt timeout and an overall deadline. Client-side AI requests use a longer timeout than the server deadline to avoid premature aborts.
 
 ---
 
