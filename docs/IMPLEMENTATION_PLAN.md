@@ -138,6 +138,12 @@ gantt
   - [ ] 9.2 Deploy the Express backend (Render / Railway) with environment variables.
   - [ ] 9.3 Deploy the Next.js frontend (Vercel) with `NEXT_PUBLIC_API_URL` configured.
   - [ ] 9.4 Verify HTTPS CORS and cookie exchange between the deployed hosts.
+- **Render backend settings** (avoids the `npm run dev`/nodemon runtime and root `404` probes):
+  - **Root directory:** `backend`
+  - **Build command:** `npm install && npx prisma generate && npm run build`
+  - **Pre-deploy command:** `npx prisma migrate deploy`
+  - **Start command:** `npm start` (serves `dist/index.js`; do not use `npm run dev` in production)
+  - **Health check path:** `/health` (the API also answers `/` and `/api/v1/health` with `200`)
 - **Commit:** `chore(deploy): configure production deployment scripts and environment parameters`
 - **Done when:** the app runs end-to-end locally (or via a public URL) and a reviewer can log in and complete a gap analysis.
 

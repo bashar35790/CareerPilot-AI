@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { healthPayload } from '../config/service';
 import { sendSuccess } from '../lib/response';
 import analysisRoutes from './analysis.routes';
 import authRoutes from './auth.routes';
@@ -10,7 +11,7 @@ import userRoutes from './users.routes';
 const router = Router();
 
 router.get('/health', (_req, res) => {
-  sendSuccess(res, { status: 'healthy' });
+  sendSuccess(res, healthPayload());
 });
 
 router.use('/auth', authRoutes);

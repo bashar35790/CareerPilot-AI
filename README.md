@@ -187,7 +187,8 @@ Base path: `/api/v1` (all non-auth routes require an authenticated cookie sessio
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| GET | `/health` | Service health probe |
+| GET | `/` | Service metadata and root probe (200 for platform/uptime checks) |
+| GET | `/health` · `/api/v1/health` | Service health probe |
 | POST | `/auth/register`, `/auth/login`, `/auth/demo`, `/auth/refresh`, `/auth/logout` | Authentication lifecycle |
 | GET | `/auth/me` | Current session user |
 | GET/POST | `/resumes`; `/resumes/:id` (GET/PUT/DELETE) | Resume CRUD |
